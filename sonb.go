@@ -1,32 +1,54 @@
 package main
 
 import (
+	"bufio"
 	"fmt"
-	"log"
-	"net/http"
-	"os"
+	"net"
+
+	"github.com/spf13/viper"
 )
 
-func main() {
-	http.HandleFunc("/", indexHandler)
-	port := os.Getenv("PORT")
-	if port == "" {
-		port = "8080"
-		log.Printf("Defaulting to port %s", port)
+func MustConfig() {
+	viper.SetConfigFile("./configs/config.toml")
+	err := viper.ReadInConfig()
+	if err != nil {
+		panic(err)
 	}
-
-	log.Printf("Listening on port %s", port)
-	log.Printf("Open http://localhost:%s in the browser", port)
-	log.Fatal(http.ListenAndServe(fmt.Sprintf(":%s", port), nil))
 }
 
-func indexHandler(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != "/" {
-		http.NotFound(w, r)
-		return
+func Process(conn net.Conn) {
+	defer conn.Close() // 关闭连接
+	for {
+		reader := bufio.NewReader(conn)
+		var buf [128]byte
+		n, err := reader.Read(buf[:]) // 读取数据
+		if err != nil {
+			fmt.Println("read from client failed, err:", err)
+			break
+		}
+		recvStr := string(buf[:n])
+		fmt.Println("收到client端发来的数据：", recvStr)
+		conn.Write([]byte(recvStr)) // 发送数据
 	}
-	_, err := fmt.Fprint(w, "Hello, World!")
+}
+
+func MustStartServer(address string) (listener net.Listener) {
+	listener, err := net.Listen("tcp", address)
 	if err != nil {
-		w.WriteHeader(http.StatusInternalServerError)
+		panic(err)
+	}
+	return listener
+}
+
+func main() {
+	MustConfig()
+	listener := MustStartServer(viper.GetString("listen_address"))
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			fmt.Println("accept failed, err:", err)
+			continue
+		}
+		go Process(conn)
 	}
 }
