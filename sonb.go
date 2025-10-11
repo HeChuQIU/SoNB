@@ -1,12 +1,19 @@
 package main
 
 import (
-	"bufio"
 	"fmt"
 	"net"
 
 	"github.com/spf13/viper"
+	"SoNB/internal/mqtt"
 )
+
+type Config struct {
+	ListenAddress string `mapstructure:"listen_address"`
+	MaxRequestSize int    `mapstructure:"max_request_size"`
+}
+
+var config *Config
 
 func MustConfig() {
 	viper.SetConfigFile("./configs/config.toml")
@@ -14,21 +21,21 @@ func MustConfig() {
 	if err != nil {
 		panic(err)
 	}
+	config = &Config{}
+	if err := viper.Unmarshal(config); err != nil {
+		panic(fmt.Errorf("unable to unmarshal config: %w", err))
+	}
 }
 
-func Process(conn net.Conn) {
-	defer conn.Close() // 关闭连接
+func Process(conn net.Conn, broker *mqtt.Broker, cfg *Config) {
+	defer conn.Close()
+	srv := mqtt.NewServer(conn, mqtt.Config{MaxRequestSize: cfg.MaxRequestSize})
+	srv.SetBroker(broker)
 	for {
-		reader := bufio.NewReader(conn)
-		var buf [128]byte
-		n, err := reader.Read(buf[:]) // 读取数据
-		if err != nil {
-			fmt.Println("read from client failed, err:", err)
-			break
+		if err := srv.ReceivePacket(); err != nil {
+			fmt.Println("client closed or error:", err)
+			return
 		}
-		recvStr := string(buf[:n])
-		fmt.Println("收到client端发来的数据：", recvStr)
-		conn.Write([]byte(recvStr)) // 发送数据
 	}
 }
 
@@ -42,13 +49,15 @@ func MustStartServer(address string) (listener net.Listener) {
 
 func main() {
 	MustConfig()
-	listener := MustStartServer(viper.GetString("listen_address"))
+	listener := MustStartServer(config.ListenAddress)
+	broker := mqtt.NewBroker()
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
 			fmt.Println("accept failed, err:", err)
 			continue
 		}
-		go Process(conn)
+		// Pass shared broker by attaching to server via wrapper
+		go Process(conn, broker, config)
 	}
 }

@@ -1,6 +1,6 @@
 module SoNB
 
-go 1.25
+go 1.22
 
 require (
 	github.com/IBM/fp-go v1.0.155 // indirect

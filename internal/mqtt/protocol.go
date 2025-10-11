@@ -1,8 +1,11 @@
 ﻿package mqtt
 
 const (
+	// Remaining length for ACK/CONNACK payload is 2 bytes typically
 	MQTT_HEADER_LEN = 2
-	MQTT_ACK_LEN    = 4
+	// total bytes for fixed header + remaining length (1 byte) + 2-byte variable/payload
+	// we will allocate exact sizes in packers instead of relying on this constant length
+	MQTT_ACK_LEN = 4
 )
 
 // Stub bytes, useful for generic replies, these represent the first byte in
@@ -204,6 +207,11 @@ func DecodeLength(buf *[]byte) uint64 {
 // MQTT解包函数
 func UnpackMqttConnect(data []byte, header *Header, packet *Packet) int {
 	buf := data
+	if packet.Connect == nil {
+		packet.Connect = &Connect{}
+	}
+	// set header on packet
+	packet.Connect.Header = *header
 	// 解码剩余长度
 	length := DecodeLength(&buf)
 	init := buf
@@ -211,6 +219,15 @@ func UnpackMqttConnect(data []byte, header *Header, packet *Packet) int {
 	buf = init[8:]
 	// 读取可变头部标志字节
 	packet.Connect.Flags.Byte = buf[0]
+	// 解析标志位
+	fb := packet.Connect.Flags.Byte
+	packet.Connect.Flags.Bits.Reserved = (fb & 0x01) != 0
+	packet.Connect.Flags.Bits.CleanSession = (fb & 0x02) != 0
+	packet.Connect.Flags.Bits.Will = (fb & 0x04) != 0
+	packet.Connect.Flags.Bits.WillQoS = QoSLevel((fb & 0x18) >> 3)
+	packet.Connect.Flags.Bits.WillRetain = (fb & 0x20) != 0
+	packet.Connect.Flags.Bits.Password = (fb & 0x40) != 0
+	packet.Connect.Flags.Bits.Username = (fb & 0x80) != 0
 	buf = buf[1:]
 	// 读取keepalive（2字节）
 	packet.Connect.Payload.Keepalive = uint16(buf[0])<<8 | uint16(buf[1])
@@ -261,12 +278,18 @@ func UnpackMqttPublish(data []byte, header *Header, packet *Packet) int {
 	buf := data
 	// 解码剩余长度
 	length := DecodeLength(&buf)
+	// propagate header into publish
+	if packet.Publish == nil {
+		packet.Publish = &Publish{}
+	}
+	packet.Publish.Header = *header
 	// 读取主题长度和主题
 	topicLen := uint16(buf[0])<<8 | uint16(buf[1])
 	buf = buf[2:]
 	packet.Publish.Topic = make([]byte, topicLen)
 	copy(packet.Publish.Topic, buf[:topicLen])
 	buf = buf[topicLen:]
+	packet.Publish.TopicLen = topicLen
 
 	messageLen := length
 	// 读取报文ID（如果QoS > AT_MOST_ONCE）
@@ -279,11 +302,16 @@ func UnpackMqttPublish(data []byte, header *Header, packet *Packet) int {
 	messageLen -= (2 + uint64(topicLen))
 	packet.Publish.Payload = make([]byte, messageLen)
 	copy(packet.Publish.Payload, buf[:messageLen])
+	packet.Publish.PayloadLen = uint16(messageLen)
 	return int(length)
 }
 
 func UnpackMqttSubscribe(data []byte, header *Header, packet *Packet) int {
 	buf := data
+	if packet.Subscribe == nil {
+		packet.Subscribe = &Subscribe{}
+	}
+	packet.Subscribe.Header = *header
 	// 解码剩余长度
 	length := DecodeLength(&buf)
 	remainingBytes := length
@@ -335,6 +363,10 @@ func UnpackMqttSubscribe(data []byte, header *Header, packet *Packet) int {
 
 func UnpackMqttUnsubscribe(data []byte, header *Header, packet *Packet) int {
 	buf := data
+	if packet.Unsubscribe == nil {
+		packet.Unsubscribe = &Unsubscribe{}
+	}
+	packet.Unsubscribe.Header = *header
 	// 解码剩余长度
 	length := DecodeLength(&buf)
 	remainingBytes := length
@@ -378,6 +410,10 @@ func UnpackMqttUnsubscribe(data []byte, header *Header, packet *Packet) int {
 
 func UnpackMqttAck(data []byte, header *Header, packet *Packet) int {
 	buf := data
+	if packet.Ack == nil {
+		packet.Ack = &Ack{}
+	}
+	packet.Ack.Header = *header
 	// 解码剩余长度
 	length := DecodeLength(&buf)
 	// 读取报文ID
@@ -459,20 +495,25 @@ func PackMqttHeader(header *Header) []byte {
 }
 
 func PackMqttAck(packet *Packet) []byte {
-	packed := make([]byte, MQTT_ACK_LEN)
+	// Fixed header(1) + remaining length(1) + packet id(2) = 4 bytes
+	packed := make([]byte, 4)
 	packed[0] = packet.Ack.Header.Byte
-	EncodeLength(packed[1:], MQTT_HEADER_LEN)
-	packed[3] = byte(packet.Ack.PktID >> 8)
-	packed[4] = byte(packet.Ack.PktID)
+	// remaining length is always 2 for ACK pkts with only Packet Identifier
+	EncodeLength(packed[1:], 2)
+	// Packet Identifier
+	packed[2] = byte(packet.Ack.PktID >> 8)
+	packed[3] = byte(packet.Ack.PktID)
 	return packed
 }
 
 func PackMqttConnack(packet *Packet) []byte {
-	packed := make([]byte, MQTT_ACK_LEN)
+	// Fixed header(1) + remaining length(1) + flags(1) + return code(1) = 4
+	packed := make([]byte, 4)
 	packed[0] = packet.Connack.Header.Byte
-	EncodeLength(packed[1:], MQTT_HEADER_LEN)
-	packed[3] = packet.Connack.Flags.Byte
-	packed[4] = packet.Connack.Rc
+	// remaining length is 2 bytes for CONNACK variable header
+	EncodeLength(packed[1:], 2)
+	packed[2] = packet.Connack.Flags.Byte
+	packed[3] = packet.Connack.Rc
 	return packed
 }
 
